@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#game{width:100%;height:100%}</style>
+</head>
+<body>
+<div id="game"></div>
+<script>
+// Läuft im iframe. Die Eltern-Seite ruft window.startGame(rom, save) auf und liest
+// danach window.getSram() / window.getCanvas(). Die ROM bleibt lokal im Browser.
+window.emuReady = false;
+window.startGame = function (romBytes, saveBytes, romName) {
+  const romUrl = URL.createObjectURL(new Blob([romBytes]));
+  window.EJS_player = '#game';
+  window.EJS_core = 'gba';
+  window.EJS_gameName = (romName || 'game').replace(/\.[^.]+$/, '');
+  window.EJS_gameUrl = romUrl;
+  window.EJS_pathtodata = '/emulatorjs/data/';
+  window.EJS_startOnLoaded = true;
+  window.EJS_language = 'de-GER';
+  // Das npm-Paket enthält keine minifizierten Dateien -> Quell-Dateien direkt laden
+  window.EJS_DEBUG_XX = true;
+  window.EJS_color = '#e03c3c';
+  window.EJS_defaultOptions = { 'save-state-location': 'browser' };
+  window.EJS_onGameStart = function () {
+    const gm = window.EJS_emulator.gameManager;
+    if (saveBytes && saveBytes.byteLength) {
+      try {
+        const path = gm.getSaveFilePath();
+        let cp = '';
+        const parts = path.split('/');
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!parts[i]) continue;
+          cp += '/' + parts[i];
+          if (!gm.FS.analyzePath(cp).exists) gm.FS.mkdir(cp);
+        }
+        if (gm.FS.analyzePath(path).exists) gm.FS.unlink(path);
+        gm.FS.writeFile(path, new Uint8Array(saveBytes));
+        gm.loadSaveFiles();
+        // mGBA liest den Spielstand beim Start; nach dem Einspielen neu starten
+        gm.restart();
+      } catch (e) { console.error('Spielstand konnte nicht geladen werden', e); }
+    }
+    window.emuReady = true;
+    parent.postMessage({ type: 'emu-started' }, '*');
+  };
+  const s = document.createElement('script');
+  s.src = '/emulatorjs/data/loader.js';
+  document.body.appendChild(s);
+};
+window.getSram = function () {
+  if (!window.emuReady) return null;
+  try { return window.EJS_emulator.gameManager.getSaveFile(true); } catch (e) { return null; }
+};
+window.getCanvas = function () {
+  return window.EJS_emulator ? window.EJS_emulator.canvas : null;
+};
+</script>
+</body>
+</html>

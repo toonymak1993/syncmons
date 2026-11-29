@@ -1,0 +1,9 @@
+# Ein-Klick-Hosting auf Render (kostenloser Web Service, WebSockets werden unterstützt)
+services:
+  - type: web
+    name: soullink
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
