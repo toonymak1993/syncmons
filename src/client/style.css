@@ -51,3 +51,6 @@ table.links { width: 100%; border-collapse: collapse; background: var(--panel); 
 .rules { background: var(--panel); border-radius: 12px; padding: 12px 18px; display: flex; flex-direction: column; gap: 10px; }
 .rules h3 { margin: 6px 0 0; } .rule { display: flex; gap: 10px; align-items: flex-start; }
 .log { background: var(--panel); border-radius: 12px; padding: 12px 18px 12px 36px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.tag.warn { background: #5a4515; }
+.emu img.relay { width: 100%; aspect-ratio: 3 / 2; display: block; border-radius: 8px; image-rendering: pixelated; background: #000; }
+.screen h3 .tag { margin-left: 8px; font-weight: 500; color: var(--text); }

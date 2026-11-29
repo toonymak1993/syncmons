@@ -7,6 +7,7 @@ Web-App für **Pokémon Nuzlocke Soullink Duo** (FeuerRot/BlattGrün): zwei Spie
 - **Emulator in der App:** GBA-Emulator ([EmulatorJS](https://emulatorjs.org) mit mGBA-Core) läuft im Browser. ROM und `.sav` lädt jeder selbst lokal hoch; sie bleiben im Browser (IndexedDB) und gehen nie an den Server.
 - **Split-View:** links dein Spiel, rechts der Live-Bildschirm deines Partners (WebRTC, direkt zwischen euch).
 - **Savegame-Parser (Gen 3):** liest Trainer, Orden, Pokédex, Team (KP, Werte, DVs, Attacken, Wesen, Fundort) und alle PC-Boxen. Läuft der Emulator, wird der Spielstand alle 5 s geprüft – nach jedem Speichern im Spiel ist alles synchron.
+- **Live-Auslesen:** Läuft das Spiel im Emulator der App, liest sie alle 2 s den Arbeitsspeicher (über einen Savestate): K.O. = sofort tot (Partner stirbt mit), die erste wilde Begegnung pro Gebiet wird erkannt und angezeigt, und wird sie nicht gefangen (nächster wilder Kampf oder Speichern), ist das Gebiet automatisch verpasst. Begegnungen zählen erst, wenn man Pokébälle hat (abschaltbar).
 - **Automatische Seelenlinks:** Der Fundort jedes Pokémon ist das Gebiet. Die erste Begegnung pro Gebiet wird mit der des Partners verlinkt; weitere Fänge werden als Zusatzfang markiert.
 - **Regeln & Warnungen:** Tod bei 0 KP (Partner stirbt mit), verpasste Begegnungen sperren das Gebiet für beide, Paare nur gemeinsam im Team, Primärtyp-Klausel, Level-Cap nach Orden, Spitznamen-Pflicht, Shiny-Klausel, Team-Wipe beendet den Run.
 
@@ -23,13 +24,21 @@ Produktion: `npm run build && npm start` (ein Node-Prozess liefert App + WebSock
 - **Render (kostenlos):** Repo verbinden, `render.yaml` wird erkannt. Der kostenlose Dienst schläft nach 15 min ohne Nutzung ein (erster Aufruf dauert dann ~30 s). Dateien gehen beim Neustart verloren – der Run-Stand wird deshalb zusätzlich in euren Browsern gemerkt und beim Beitreten wiederhergestellt.
 - **Fly.io / eigener Server:** `Dockerfile` nutzen, Volume auf `/data` für dauerhafte Räume.
 
+## Live-Bildschirm & Firewall
+Keine Port-Freigaben nötig: Beide verbinden sich nur ausgehend per HTTPS/WSS zum Server. Das Bild des Partners läuft zuerst direkt per WebRTC (STUN). Klappt das nicht (z. B. DS-Lite, Mobilfunk, Firmennetz), schickt die App nach 8 s automatisch kleine JPEG-Bilder (240×160, 8 fps) über den Server – ohne weitere Einrichtung.
+
+Optional für flüssigeres Bild in schwierigen Netzen: einen TURN-Server als Umgebungsvariablen beim Hoster eintragen:
+- `TURN_URLS` (kommagetrennt, z. B. `turn:turn.example.com:3478`), `TURN_USERNAME`, `TURN_CREDENTIAL`, **oder**
+- `CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN` (Cloudflare Realtime TURN, kostenloses Kontingent).
+
 ## Aufbau
 - `src/shared/save.ts` – Gen-3-Save-Parser
+- `src/shared/live.ts` – Arbeitsspeicher aus dem mGBA-Savestate lesen (Team, Gegner, Bälle)
 - `src/shared/run.ts` – Soullink-Regeln, Begegnungen, Warnungen
 - `server/index.ts` – HTTP + WebSocket (Räume, Sync, WebRTC-Signalisierung)
 - `src/client/` – React-Oberfläche, `public/emu.html` – Emulator-iframe
 
 ## Grenzen (bisher)
-- Erkennung läuft über den Spielstand: Wer nach einem K.O. vor dem Speichern ins Pokémon-Center geht, markiert den Tod per Knopf.
-- Der Live-Bildschirm nutzt nur STUN. In sehr strikten Netzen (manche Mobilfunk-/Firmennetze) braucht es zusätzlich einen TURN-Server.
+- Live-Auslesen nutzt die RAM-Adressen von FeuerRot/BlattGrün (mit Suche als Rückfall). Spielt man ohne den App-Emulator, gilt nur der hochgeladene Spielstand.
+- Sonderfälle wie die Fang-Demo des alten Mannes können als „verpasst“ erkannt werden – per „Doch nicht verpasst“ korrigierbar.
 - Keine ROMs enthalten – jeder nutzt seine eigene Kopie.

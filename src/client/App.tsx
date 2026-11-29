@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Connection, PeerLink } from './net';
 import { getFile, putFile, delFile } from './storage';
 import { parseSave, type Mon, type SaveSummary } from '../shared/save';
-import { CAP_NAMES, LEVEL_CAPS, playerName, type Action, type Encounter, type MonRef, type RunState, type Slot } from '../shared/run';
+import { memoryFromState, readLive, type LiveSnapshot } from '../shared/live';
+import { CAP_NAMES, LEVEL_CAPS, currentTeam, playerName, type Action, type Encounter, type MonRef, type RunState, type Slot } from '../shared/run';
 import type { ServerMsg } from '../shared/protocol';
 
 const other = (s: Slot): Slot => (s === 'A' ? 'B' : 'A');
@@ -58,6 +59,8 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
   const conn = useRef<Connection>(null);
   const peer = useRef<PeerLink>(null);
   const localStream = useRef<MediaStream>(null);
+  const [frameUrl, setFrameUrl] = useState<{ url: string; at: number } | null>(null);
+  const ice = useRef<RTCIceServer[] | undefined>(undefined);
 
   useEffect(() => {
     const onMsg = (m: ServerMsg) => {
@@ -66,22 +69,54 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
         localStorage.setItem(`sl-run-${room}`, JSON.stringify(m.run));
         if (m.you) setYou(m.you);
         if (m.you && !peer.current) {
-          peer.current = new PeerLink(m.you, (data) => conn.current?.send({ t: 'signal', to: other(m.you!), data }), setRemote);
+          peer.current = new PeerLink(m.you, (data) => conn.current?.send({ t: 'signal', to: other(m.you!), data }), setRemote, ice.current);
           if (localStream.current) peer.current.setLocalStream(localStream.current);
         }
       } else if (m.t === 'signal') peer.current?.handle(m.data as never);
       else if (m.t === 'peer') { if (m.joined) peer.current?.reset(); else setRemote(null); }
       else if (m.t === 'error') setError(m.text);
+      else if (m.t === 'frame') setFrameUrl({ url: m.data, at: Date.now() });
     };
     let cached: RunState | undefined;
     try { cached = JSON.parse(localStorage.getItem(`sl-run-${room}`) || 'null') ?? undefined; } catch { /* egal */ }
-    conn.current = new Connection({ t: 'join', room, name, playerId: playerId(), cached }, onMsg, setOnline);
-    return () => { conn.current?.close(); peer.current?.close(); peer.current = null; };
+    // TURN/STUN-Server vom Server holen (falls konfiguriert), dann verbinden
+    let cancelled = false;
+    fetch('/ice').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
+      if (cancelled) return;
+      if (j?.iceServers) ice.current = j.iceServers;
+      conn.current = new Connection({ t: 'join', room, name, playerId: playerId(), cached }, onMsg, setOnline);
+    });
+    return () => { cancelled = true; conn.current?.close(); peer.current?.close(); peer.current = null; };
   }, [room, name]);
 
   const act = (action: Action) => conn.current?.send({ t: 'action', action });
   const sendSave = (save: SaveSummary) => conn.current?.send({ t: 'save', save });
+  const sendLive = (live: LiveSnapshot) => conn.current?.send({ t: 'live', live });
   const onStream = (s: MediaStream) => { localStream.current = s; peer.current?.setLocalStream(s); };
+
+  // Rückfall: Klappt die direkte Verbindung (WebRTC) nicht, schicken wir kleine JPEG-Bilder über den Server.
+  useEffect(() => {
+    if (!you) return;
+    const video = document.createElement('video');
+    video.muted = true;
+    const canvas = document.createElement('canvas');
+    canvas.width = 240; canvas.height = 160;
+    const ctx = canvas.getContext('2d')!;
+    let notConnectedSince = Date.now();
+    const id = setInterval(() => {
+      const s = localStream.current;
+      const pc = peer.current?.pc;
+      const partnerOnline = run?.players[other(you)]?.online;
+      if (!s || !partnerOnline) return;
+      if (pc?.connectionState === 'connected') { notConnectedSince = Date.now(); return; }
+      if (Date.now() - notConnectedSince < 8000) return;
+      if (video.srcObject !== s) { video.srcObject = s; video.play().catch(() => {}); }
+      if (video.readyState < 2) return;
+      ctx.drawImage(video, 0, 0, 240, 160);
+      conn.current?.send({ t: 'frame', data: canvas.toDataURL('image/jpeg', 0.6) });
+    }, 125);
+    return () => clearInterval(id);
+  }, [you, run?.players[you ? other(you) : 'A']?.online]);
 
   if (error) return <div className="lobby"><h2>{error}</h2><button onClick={onLeave}>Zurück</button></div>;
   if (!run || !you) return <div className="lobby"><p>Verbinde mit Raum {room} …</p></div>;
@@ -103,12 +138,12 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
 
       <div className="split">
         <section className="screen">
-          <h3>Dein Bildschirm</h3>
-          <EmulatorPane onSave={sendSave} onStream={onStream} />
+          <h3>Dein Bildschirm <BattleBadge run={run} slot={you} /></h3>
+          <EmulatorPane onSave={sendSave} onLive={sendLive} onStream={onStream} knownPids={currentTeam(run, you).map((m) => m.pid)} />
         </section>
         <section className="screen">
-          <h3>Bildschirm von {playerName(run, partner)}</h3>
-          <PartnerScreen stream={remote} online={!!run.players[partner]?.online} />
+          <h3>Bildschirm von {playerName(run, partner)} <BattleBadge run={run} slot={partner} /></h3>
+          <PartnerScreen stream={remote} frame={frameUrl} online={!!run.players[partner]?.online} />
         </section>
       </div>
 
@@ -134,7 +169,14 @@ function hash(b: Uint8Array) {
   return h >>> 0;
 }
 
-function EmulatorPane({ onSave, onStream }: { onSave: (s: SaveSummary) => void; onStream: (s: MediaStream) => void }) {
+function EmulatorPane({ onSave, onLive, onStream, knownPids }: { onSave: (s: SaveSummary) => void; onLive: (l: LiveSnapshot) => void; onStream: (s: MediaStream) => void; knownPids: number[] }) {
+  const lastLive = useRef('');
+  const recentWild = useRef<number[]>([]);
+  const otId = useRef<number | undefined>(undefined);
+  const known = useRef(knownPids);
+  known.current = knownPids;
+  const onLiveRef = useRef(onLive);
+  onLiveRef.current = onLive;
   const [rom, setRom] = useState<{ name: string; data: ArrayBuffer } | null>(null);
   const [sav, setSav] = useState<{ name: string; data: ArrayBuffer } | null>(null);
   const [running, setRunning] = useState(false);
@@ -151,6 +193,7 @@ function EmulatorPane({ onSave, onStream }: { onSave: (s: SaveSummary) => void; 
     try {
       const s = parseSave(bytes);
       onSave(s);
+      otId.current = (s.trainer.id | (s.trainer.secretId << 16)) >>> 0;
       setStatus(`${source}: ${s.trainer.name}, ${s.team.length} im Team, ${s.boxes.length} in Boxen (${new Date().toLocaleTimeString('de-DE')})`);
       putFile('sav', { name: sav?.name ?? 'spielstand.sav', data: bytes.slice().buffer });
     } catch (e) {
@@ -168,6 +211,26 @@ function EmulatorPane({ onSave, onStream }: { onSave: (s: SaveSummary) => void; 
     }, 5000);
     return () => clearInterval(id);
   });
+
+  // Live: alle 2 s den Arbeitsspeicher lesen (Team-KP, Kämpfe, gerade gefangene Pokémon)
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      const w = frame.current?.contentWindow as (Window & { getState?: () => Uint8Array | null }) | null;
+      const st = w?.getState?.();
+      if (!st) return;
+      const mem = memoryFromState(st);
+      if (!mem) return;
+      const live = readLive(mem, { knownPids: known.current, watchPids: recentWild.current, playerOtId: otId.current });
+      if (live.playerOtId !== undefined) otId.current = live.playerOtId;
+      if (live.enemy && live.wild && !recentWild.current.includes(live.enemy.pid)) recentWild.current = [live.enemy.pid, ...recentWild.current].slice(0, 6);
+      const sig = JSON.stringify([live.team.map((m) => [m.pid, m.hp, m.level, m.species, m.nickname, m.moves]), live.enemy && [live.enemy.pid, live.enemy.hp], live.wild, live.found.map((m) => m.pid), live.hasBalls]);
+      if (sig === lastLive.current) return;
+      lastLive.current = sig;
+      onLiveRef.current(live);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [running]);
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
@@ -231,14 +294,27 @@ function EmulatorPane({ onSave, onStream }: { onSave: (s: SaveSummary) => void; 
   );
 }
 
-function PartnerScreen({ stream, online }: { stream: MediaStream | null; online: boolean }) {
+function PartnerScreen({ stream, frame, online }: { stream: MediaStream | null; frame: { url: string; at: number } | null; online: boolean }) {
   const v = useRef<HTMLVideoElement>(null);
+  const [, tick] = useState(0);
   useEffect(() => { if (v.current) v.current.srcObject = stream; }, [stream]);
+  useEffect(() => { const id = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(id); }, []);
+  const relay = frame && Date.now() - frame.at < 3000;
   return (
     <div className="emu">
-      {stream ? <video ref={v} autoPlay playsInline muted /> : <div className="placeholder">{online ? 'Partner ist da, Spiel läuft noch nicht.' : 'Partner ist nicht verbunden.'}</div>}
+      {relay ? <img className="relay" src={frame.url} alt="Bildschirm des Partners" title="Über den Server übertragen (direkte Verbindung nicht möglich)" />
+        : stream ? <video ref={v} autoPlay playsInline muted />
+        : <div className="placeholder">{online ? 'Partner ist da, Spiel läuft noch nicht.' : 'Partner ist nicht verbunden.'}</div>}
     </div>
   );
+}
+
+function BattleBadge({ run, slot }: { run: RunState; slot: Slot }) {
+  const live = run.live?.[slot];
+  const b = live?.battle;
+  if (!b || Date.now() - live.at > 60_000 || b.hp === 0) return null;
+  const pending = Object.values(run.encounters).find((e) => e.pending?.[slot]);
+  return <span className={`tag ${pending ? 'warn' : ''}`}>⚔️ {b.wild ? 'wildes' : 'Trainer:'} {b.shiny ? '✨' : ''}{b.species} Lv {b.level}{pending ? ` – erste Begegnung auf ${pending.location}!` : ''}</span>;
 }
 
 // ---------------- Board ----------------
@@ -269,6 +345,8 @@ function Links({ run, you, act }: { run: RunState; you: Slot; act: (a: Action) =
     if (e.dead) return <span className="tag dead">💀 tot</span>;
     if (e.failed?.A || e.failed?.B) return <span className="tag dead">❌ verpasst</span>;
     if (e.A && e.B) return <span className="tag ok">🔗 verlinkt</span>;
+    const p = e.pending?.A || e.pending?.B;
+    if (p) return <span className="tag warn">⚔️ Kampf läuft: {p.species}</span>;
     return <span className="tag">wartet</span>;
   };
   return (
@@ -382,10 +460,11 @@ function RulesPanel({ run, act }: { run: RunState; act: (a: Action) => void }) {
       <h3>Optionale Regeln</h3>
       {toggle('primaryTypeClause', 'Primärtyp-Klausel', 'Kein Primärtyp darf in beiden Teams zusammen doppelt vorkommen.')}
       {toggle('levelCap', 'Level-Cap', 'Kein Pokémon über dem höchsten Level des nächsten Arenaleiters.')}
+      {toggle('needBalls', 'Erst ab Pokébällen', 'Begegnungen zählen erst, wenn man Pokébälle in der Tasche hat (wird live erkannt).')}
       {toggle('nicknames', 'Spitznamen-Pflicht', 'Jedes Pokémon bekommt einen Spitznamen.')}
       {toggle('dupesClause', 'Dupes-Klausel', 'Bereits gefangene Entwicklungsreihen dürfen neu begegnet werden (manuell entscheiden).')}
       {toggle('shinyClause', 'Shiny-Klausel', 'Shinys dürfen immer gefangen werden und zählen nicht als Begegnung.')}
-      <p className="small muted">Erkennung: Die App liest nach jedem Speichern im Spiel Team und Boxen aus. Fundort = Gebiet. Pokémon mit 0 KP im Team gelten als tot. Wer nach einem K.O. direkt ins Pokémon-Center geht, bevor er speichert, markiert den Tod bitte von Hand.</p>
+      <p className="small muted">Erkennung: Die App liest nach jedem Speichern im Spiel Team und Boxen aus. Fundort = Gebiet. Läuft das Spiel im Emulator der App, liest sie zusätzlich alle 2 Sekunden den Arbeitsspeicher: K.O.s zählen sofort als Tod, die erste wilde Begegnung pro Gebiet wird erkannt, und wird sie nicht gefangen (nächster Kampf oder Speichern), ist das Gebiet verpasst. Falsch erkannt? Mit „Doch nicht verpasst“ bzw. „Tod zurücknehmen“ korrigieren.</p>
       <button className="danger" onClick={() => confirm('Wirklich einen neuen Run starten? Alle Links werden gelöscht.') && act({ type: 'reset' })}>Neuen Run starten</button>
     </div>
   );

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { applyAction, applySave, newRun } from '../src/shared/run';
+import { applyAction, applyLive, applySave, newRun } from '../src/shared/run';
+import type { LiveSnapshot } from '../src/shared/live';
 import { parseSave, type Mon, type SaveSummary } from '../src/shared/save';
 
 let pidSeq = 1;
@@ -9,7 +10,7 @@ function mon(p: Partial<Mon>): Mon {
   return { pid: pidSeq++, otId: 1, speciesIndex: 1, dex: 1, species: 'Bisasam', types: ['Pflanze', 'Gift'], nickname: 'BISA', otName: 'X', level: 5, exp: 0, item: 0, moves: [], nature: 'Ernst', shiny: false, gender: '?', metLocationId: 0x65, metLocation: 'Route 1', metLevel: 3, ivs: { hp: 0, atk: 0, def: 0, spe: 0, spa: 0, spd: 0 }, evs: { hp: 0, atk: 0, def: 0, spe: 0, spa: 0, spd: 0 }, isEgg: false, where: 'team', slot: 0, hp: 10, stats: { maxHp: 10, hp: 10, atk: 1, def: 1, spe: 1, spa: 1, spd: 1 }, fainted: false, ...p };
 }
 function save(team: Mon[], boxes: Mon[] = []): SaveSummary {
-  return { game: 'FRLG', trainer: { name: 'T', id: 1, secretId: 0, gender: 'm' }, playTime: { h: 0, m: 0, s: 0 }, money: 0, badges: Array(8).fill(false), dexOwned: 0, dexSeen: 0, team, boxes, saveCounter: 1 };
+  return { game: 'FRLG', trainer: { name: 'T', id: 1, secretId: 0, gender: 'm' }, playTime: { h: 0, m: 0, s: 0 }, money: 0, badges: Array(8).fill(false), dexOwned: 0, dexSeen: 0, balls: 5, team, boxes, saveCounter: 1 };
 }
 
 test('erste Begegnung pro Gebiet wird verlinkt, Zusatzfang markiert', () => {
@@ -55,10 +56,78 @@ test('verpasste Begegnung sperrt das Gebiet für den Fänger', () => {
   assert.ok(run.warnings.some((w) => w.text.includes('verpasst')));
 });
 
+const live = (team: Mon[], p: Partial<LiveSnapshot> = {}): LiveSnapshot => ({ team, wild: false, found: [], hasBalls: true, playerOtId: 1, ...p });
+
+test('Live: wilde Begegnung, nicht gefangen -> Gebiet verpasst', () => {
+  const run = newRun('T');
+  const starter = mon({ nickname: 'STAR', metLocationId: 0x58, types: ['Wasser'] });
+  applyLive(run, 'A', live([starter]));
+  const wild = mon({ species: 'Taubsi', metLocationId: 0x65, types: ['Normal'] });
+  applyLive(run, 'A', live([starter], { enemy: wild, wild: true }));
+  assert.equal(run.encounters[0x65].pending?.A?.species, 'Taubsi');
+  // nächster wilder Kampf woanders -> erster ist vorbei, nicht gefangen
+  applyLive(run, 'A', live([starter], { enemy: mon({ metLocationId: 0x66 }), wild: true }));
+  assert.ok(run.encounters[0x65].failed?.A);
+  assert.ok(run.encounters[0x66].pending?.A);
+});
+
+test('Live: gefangen (in die Box) -> verlinkt, kein Fail', () => {
+  const run = newRun('T');
+  const starter = mon({ nickname: 'STAR', metLocationId: 0x58 });
+  const wild = mon({ species: 'Rattfratz', metLocationId: 0x65 });
+  applyLive(run, 'A', live([starter], { enemy: wild, wild: true }));
+  applyLive(run, 'A', live([starter], { enemy: wild, wild: true, found: [{ ...wild, where: 'box', nickname: 'RATTI' }] }));
+  applySave(run, 'A', save([starter], [{ ...wild, where: 'box', nickname: 'RATTI' }]));
+  assert.equal(run.encounters[0x65].A?.nickname, 'RATTI');
+  assert.ok(!run.encounters[0x65].failed?.A);
+});
+
+test('Live: ohne Pokébälle zählt keine Begegnung; Trainerkampf auch nicht', () => {
+  const run = newRun('T');
+  applyLive(run, 'A', live([mon({})], { enemy: mon({ metLocationId: 0x65 }), wild: true, hasBalls: false }));
+  assert.ok(!run.encounters[0x65]?.pending?.A);
+  applyLive(run, 'A', live([mon({})], { enemy: mon({ metLocationId: 0x66, otId: 999 }), wild: false }));
+  assert.ok(!run.encounters[0x66]?.pending?.A);
+});
+
+test('Live: K.O. im Kampf tötet sofort', () => {
+  const run = newRun('T');
+  const a1 = mon({ nickname: 'AAA', types: ['Wasser'] });
+  applyLive(run, 'A', live([a1]));
+  applySave(run, 'B', save([mon({ nickname: 'BBB', types: ['Feuer'] })]));
+  applyLive(run, 'A', live([{ ...a1, hp: 0, fainted: true }]));
+  assert.ok(run.encounters[0x65].dead);
+});
+
 const fixture = process.env.SAVE_FIXTURE;
 test('echter FireRed-Spielstand', { skip: !fixture || !fs.existsSync(fixture) }, () => {
   const s = parseSave(fs.readFileSync(fixture!));
   assert.equal(s.game, 'FRLG');
   assert.ok(s.team.length >= 1);
   assert.ok(s.team.every((m) => m.species && !m.species.startsWith('#')));
+});
+
+test('Live-Parser: Team und wilder Gegner aus einem Savestate', { skip: !fixture || !fs.existsSync(fixture) }, async () => {
+  const { memoryFromState, readLive } = await import('../src/shared/live');
+  const sav = fs.readFileSync(fixture!);
+  // Team-Struktur (100 Byte) aus dem aktuellen Slot holen
+  const dv = new DataView(sav.buffer, sav.byteOffset);
+  const slot = dv.getUint32(0xffc, true) >= dv.getUint32(0xe000 + 0xffc, true) ? 0 : 1;
+  let sec1 = 0;
+  for (let i = 0; i < 14; i++) if (dv.getUint16((slot * 14 + i) * 0x1000 + 0xff4, true) === 1) sec1 = (slot * 14 + i) * 0x1000;
+  const monBytes = sav.subarray(sec1 + 0x38, sec1 + 0x38 + 100);
+  // Gefälschter RetroArch-Savestate: "RASTATE\1" + Block "MEM " + mGBA-Zustand
+  const mgba = new Uint8Array(0x61000);
+  mgba.set(monBytes, 0x21000 + 0x24284);
+  mgba.set(monBytes, 0x21000 + 0x2402c);
+  const state = new Uint8Array(16 + mgba.length);
+  state.set(new TextEncoder().encode('RASTATE\x01MEM '), 0);
+  new DataView(state.buffer).setUint32(12, mgba.length, true);
+  state.set(mgba, 16);
+  const mem = memoryFromState(state)!;
+  const live = readLive(mem, {});
+  assert.equal(live.team.length, 1);
+  assert.equal(live.team[0].nickname, 'DANIELITO');
+  assert.equal(live.enemy?.species, 'Schiggy');
+  assert.equal(live.wild, true);
 });
