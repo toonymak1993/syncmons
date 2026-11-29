@@ -54,3 +54,7 @@ table.links { width: 100%; border-collapse: collapse; background: var(--panel); 
 .tag.warn { background: #5a4515; }
 .emu img.relay { width: 100%; aspect-ratio: 3 / 2; display: block; border-radius: 8px; image-rendering: pixelated; background: #000; }
 .screen h3 .tag { margin-left: 8px; font-weight: 500; color: var(--text); }
+.screen { position: relative; }
+.death { position: absolute; z-index: 5; left: 50%; top: 45%; transform: translate(-50%, -50%); background: rgba(40, 8, 12, .92); border: 2px solid var(--accent); border-radius: 12px; padding: 16px 22px; display: flex; flex-direction: column; gap: 6px; text-align: center; max-width: 85%; cursor: pointer; animation: pop .25s ease-out; }
+.death b { font-size: 22px; } .death span { color: #ffc9c9; }
+@keyframes pop { from { transform: translate(-50%, -50%) scale(.8); opacity: 0; } }

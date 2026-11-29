@@ -58,6 +58,9 @@ window.getState = function () {
   if (!window.emuReady) return null;
   try { return window.EJS_emulator.gameManager.getState(); } catch (e) { return null; }
 };
+window.loadState = function (bytes) {
+  window.EJS_emulator.gameManager.loadState(bytes);
+};
 window.getCanvas = function () {
   return window.EJS_emulator ? window.EJS_emulator.canvas : null;
 };
