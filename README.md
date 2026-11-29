@@ -10,6 +10,8 @@ Web-App für **Pokémon Nuzlocke Soullink Duo** (FeuerRot/BlattGrün): zwei Spie
 - **Live-Auslesen:** Läuft das Spiel im Emulator der App, liest sie alle 2 s den Arbeitsspeicher (über einen Savestate): K.O. = sofort tot (Partner stirbt mit), die erste wilde Begegnung pro Gebiet wird erkannt und angezeigt, und wird sie nicht gefangen (nächster wilder Kampf oder Speichern), ist das Gebiet automatisch verpasst. Begegnungen zählen erst, wenn man Pokébälle hat (abschaltbar).
 - **Tote automatisch entfernen:** Stirbt ein Pokémon, erscheint bei beiden ein großer Hinweis im Bild, und nach dem Kampf nimmt die App das tote Pokémon und seinen Seelenpartner aus dem jeweiligen Team im Emulator (Savestate bearbeiten). Eine Sicherung bleibt im Browser („Zurück ins Team holen“). Abschaltbar.
 - **Automatische Sicherung:** Der komplette Spielzustand wird alle 30 s, bei jedem Ereignis im Run und beim Verlassen des Tabs gesichert. Nach F5/Absturz: „Weiterspielen“.
+- **Randomizer (eingebaut):** Wilde Pokémon (pro Gebiet, ähnliche Stärke), Starter (Rivale bekommt passend den „Gegen-Starter“ samt Entwicklungen) und Trainer-Teams werden beim Start im Browser gewürfelt. Der Seed gehört zum Raum: gleiche Original-ROM + gleicher Seed = bei beiden dasselbe Spiel. Die App vergleicht dazu einen SHA-1-Fingerabdruck der ROMs (die ROM selbst verlässt den PC nie). Tabellen werden in der ROM gesucht und geprüft (FeuerRot/BlattGrün, Rev 0/1). Items folgen später.
+- **Controller:** Xbox-/Standard-Controller funktionieren direkt (EmulatorJS); zusätzlich steuert der linke Stick das Steuerkreuz.
 - **Automatische Seelenlinks:** Der Fundort jedes Pokémon ist das Gebiet. Die erste Begegnung pro Gebiet wird mit der des Partners verlinkt; weitere Fänge werden als Zusatzfang markiert.
 - **Regeln & Warnungen:** Tod bei 0 KP (Partner stirbt mit), verpasste Begegnungen sperren das Gebiet für beide, Paare nur gemeinsam im Team, Primärtyp-Klausel, Level-Cap nach Orden, Spitznamen-Pflicht, Shiny-Klausel, Team-Wipe beendet den Run.
 
@@ -17,7 +19,7 @@ Web-App für **Pokémon Nuzlocke Soullink Duo** (FeuerRot/BlattGrün): zwei Spie
 ```bash
 npm install        # kopiert auch EmulatorJS nach public/emulatorjs
 npm run dev        # App: http://localhost:5173 (Server auf :8787)
-npm test           # Regel-Tests (SAVE_FIXTURE=/pfad/zu.sav testet zusätzlich einen echten Spielstand)
+npm test           # Tests (SAVE_FIXTURE=/pfad/zu.sav bzw. ROM_FIXTURE=/pfad/zu.gba testen zusätzlich mit echtem Spielstand/ROM)
 npm run parse -- /pfad/zu/spiel.sav   # Spielstand in der Konsole anzeigen
 ```
 Produktion: `npm run build && npm start` (ein Node-Prozess liefert App + WebSocket auf `PORT`).
@@ -36,6 +38,7 @@ Optional für flüssigeres Bild in schwierigen Netzen: einen TURN-Server als Umg
 ## Aufbau
 - `src/shared/save.ts` – Gen-3-Save-Parser
 - `src/shared/live.ts` – Arbeitsspeicher aus dem mGBA-Savestate lesen (Team, Gegner, Bälle)
+- `src/shared/randomizer.ts` – Randomizer (wilde Pokémon, Starter, Trainer)
 - `src/shared/run.ts` – Soullink-Regeln, Begegnungen, Warnungen
 - `server/index.ts` – HTTP + WebSocket (Räume, Sync, WebRTC-Signalisierung)
 - `src/client/` – React-Oberfläche, `public/emu.html` – Emulator-iframe
