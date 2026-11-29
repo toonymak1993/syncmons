@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
-import { applyAction, applyLive, applySave, newRun, type RunState, type Slot } from '../src/shared/run';
+import { applyAction, applyLive, applySave, evaluate, newRun, type RunState, type Slot } from '../src/shared/run';
 import type { ClientMsg, ServerMsg } from '../src/shared/protocol';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -119,6 +119,7 @@ wss.on('connection', (ws) => {
     const room = c.room ? rooms.get(c.room) : undefined;
     if (!room || !c.slot) return;
     if (m.t === 'save') { applySave(room.run, c.slot, m.save); broadcast(room); }
+    else if (m.t === 'rom') { const p = room.run.players[c.slot]; if (p && typeof m.hash === 'string') { p.rom = { hash: m.hash.slice(0, 64), name: String(m.name).slice(0, 120) }; evaluate(room.run); broadcast(room); } }
     else if (m.t === 'live') { applyLive(room.run, c.slot, m.live); broadcast(room); }
     else if (m.t === 'frame') { if (typeof m.data === 'string' && m.data.length < 200_000) for (const o of room.clients) if (o !== c && o.slot) send(o, { t: 'frame', data: m.data }); }
     else if (m.t === 'action') { applyAction(room.run, c.slot, m.action); broadcast(room); }
