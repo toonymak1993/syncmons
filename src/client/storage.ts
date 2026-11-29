@@ -29,3 +29,11 @@ export async function delFile(key: string) {
   const d = await db();
   d.transaction('files', 'readwrite').objectStore('files').delete(key);
 }
+export async function listKeys(): Promise<string[]> {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const r = d.transaction('files').objectStore('files').getAllKeys();
+    r.onsuccess = () => res(r.result.map(String));
+    r.onerror = () => rej(r.error);
+  });
+}

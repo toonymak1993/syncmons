@@ -35,6 +35,7 @@ export interface Rules {
   primaryTypeClause: boolean; // kein Primärtyp doppelt in beiden Teams zusammen
   levelCap: boolean;
   needBalls: boolean; // Begegnungen zählen erst, wenn man Pokébälle hat
+  autoRemove?: boolean; // tote Pokémon automatisch aus dem Team entfernen (Standard: an)
   nicknames: boolean;
   dupesClause: boolean;
   shinyClause: boolean;
@@ -67,7 +68,7 @@ export interface RunState {
   live?: Partial<Record<Slot, { at: number; team: MonRef[]; battle?: { species: string; dex: number; level: number; hp?: number; maxHp?: number; wild: boolean; shiny: boolean } }>>;
 }
 
-export const DEFAULT_RULES: Rules = { primaryTypeClause: true, levelCap: true, needBalls: true, nicknames: true, dupesClause: true, shinyClause: true };
+export const DEFAULT_RULES: Rules = { primaryTypeClause: true, levelCap: true, needBalls: true, autoRemove: true, nicknames: true, dupesClause: true, shinyClause: true };
 
 // Höchstes Level des nächsten Arenaleiters / der Top 4 in FeuerRot/BlattGrün
 export const LEVEL_CAPS = [14, 21, 24, 29, 43, 43, 47, 50, 63];
@@ -225,6 +226,7 @@ export type Action =
   | { type: 'fail'; locationId: number; location?: string } // Begegnung verpasst
   | { type: 'unfail'; locationId: number }
   | { type: 'clear'; locationId: number } // Zuordnung löschen (falls falsch)
+  | { type: 'removed'; names: string[]; restored?: boolean }
   | { type: 'reset' };
 
 export function applyAction(run: RunState, slot: Slot, a: Action) {
@@ -250,6 +252,9 @@ export function applyAction(run: RunState, slot: Slot, a: Action) {
       break;
     case 'clear':
       if (e) { delete e[slot]; log(run, `${playerName(run, slot)} hat die Zuordnung auf ${e.location} gelöscht.`); }
+      break;
+    case 'removed':
+      log(run, a.restored ? `↩️ ${a.names.join(', ')} ist zurück in ${playerName(run, slot)}s Team.` : `🪦 ${a.names.join(', ')} wurde aus ${playerName(run, slot)}s Team entfernt.`);
       break;
     case 'reset': {
       const fresh = newRun(run.room);

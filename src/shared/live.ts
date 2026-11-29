@@ -10,6 +10,8 @@ const PLAYER_PARTY = 0x24284; // gPlayerParty (EWRAM-Offset)
 const ENEMY_PARTY = 0x2402c; // gEnemyParty = gPlayerParty - 600
 const SB1_PTR = 0x5008; // gSaveBlock1Ptr (IWRAM-Offset)
 const SB2_PTR = 0x500c; // gSaveBlock2Ptr
+const PARTY_COUNT = 0x24029; // gPlayerPartyCount (EWRAM-Offset)
+const MAIN_IN_BATTLE = 0x30f0 + 0x439; // gMain.inBattle (Bit 1), IWRAM-Offset
 
 export interface LiveSnapshot {
   team: Mon[];
@@ -18,6 +20,7 @@ export interface LiveSnapshot {
   hasBalls?: boolean; // undefined = unbekannt
   found: Mon[]; // gesuchte Pokémon (z. B. gerade gefangen und in die Box geschickt)
   playerOtId?: number;
+  inBattle?: boolean;
 }
 
 export interface Memory {
@@ -44,6 +47,21 @@ export function memoryFromState(state: Uint8Array): Memory | null {
 }
 
 let partyOffset = PLAYER_PARTY;
+let scanTick = 0;
+
+// Sucht ein Team: Kette gültiger 100-Byte-Strukturen, davor (600 Byte) das gegnerische Team oder Nullen.
+function scanParty(ewram: Uint8Array): number | null {
+  const dv = new DataView(ewram.buffer, ewram.byteOffset, ewram.byteLength);
+  for (let o = 600; o + 100 <= ewram.length; o += 4) {
+    if (!dv.getUint32(o, true) || !dv.getUint32(o + 4, true)) continue;
+    const t = readParty(ewram, o);
+    if (!t.length) continue;
+    if (o >= 100 && readParty(ewram, o - 100).length) continue; // nicht der Anfang
+    const before = ewram.subarray(o - 600, o - 500);
+    if (before.every((b) => b === 0) || parseMon(ewram, o - 600, true, 'team', 0)) return o;
+  }
+  return null;
+}
 
 function readParty(ewram: Uint8Array, off: number): Mon[] {
   const out: Mon[] = [];
@@ -91,9 +109,17 @@ export function findBoxMon(ewram: Uint8Array, pid: number, exclude: number[] = [
 
 export function readLive(mem: Memory, opts: { knownPids?: number[]; watchPids?: number[]; playerOtId?: number } = {}): LiveSnapshot {
   const { ewram, iwram } = mem;
-  let team = readParty(ewram, partyOffset);
+  // Zuerst immer die bekannte Adresse, dann eine früher gefundene
+  let team = readParty(ewram, PLAYER_PARTY);
+  if (team.length) partyOffset = PLAYER_PARTY;
+  else if (partyOffset !== PLAYER_PARTY) team = readParty(ewram, partyOffset);
   if (!team.length && opts.knownPids?.length) {
     const found = locateParty(ewram, opts.knownPids);
+    if (found !== null) { partyOffset = found; team = readParty(ewram, found); }
+  }
+  // Letzter Rückfall (andere Version/Revision): gültige Team-Struktur ohne bekannte PIDs suchen, selten
+  if (!team.length && ++scanTick % 10 === 0) {
+    const found = scanParty(ewram);
     if (found !== null) { partyOffset = found; team = readParty(ewram, found); }
   }
   const enemyOff = partyOffset - 600;
@@ -131,5 +157,54 @@ export function readLive(mem: Memory, opts: { knownPids?: number[]; watchPids?: 
     const m = findBoxMon(ewram, pid, [enemyOff]);
     if (m) found.push(m);
   }
-  return { team, enemy, wild: !!enemy && playerOtId !== undefined && enemy.otId === playerOtId, hasBalls, found, playerOtId };
+  return { team, enemy, wild: !!enemy && playerOtId !== undefined && enemy.otId === playerOtId, hasBalls, found, playerOtId, inBattle: isInBattle(mem) };
+}
+
+export function isInBattle(mem: Memory): boolean {
+  return (mem.iwram[MAIN_IN_BATTLE] & 2) !== 0;
+}
+
+export type EditResult = { ok: true; state: Uint8Array; changed: Mon[] } | { ok: false; reason: string };
+
+/** Entfernt Pokémon (per PID) aus dem Team im Savestate. Nur außerhalb von Kämpfen und an der bekannten Adresse. */
+export function removeFromParty(state: Uint8Array, pids: number[]): EditResult {
+  const mem = memoryFromState(state);
+  if (!mem) return { ok: false, reason: 'Savestate-Format unbekannt' };
+  if (partyOffset !== PLAYER_PARTY) return { ok: false, reason: 'Team liegt nicht an der bekannten Adresse' };
+  if (isInBattle(mem)) return { ok: false, reason: 'Kampf läuft' };
+  const team = readParty(mem.ewram, PLAYER_PARTY);
+  if (mem.ewram[PARTY_COUNT] !== team.length) return { ok: false, reason: 'Teamgröße passt nicht' };
+  const keep = team.filter((m) => !pids.includes(m.pid));
+  const gone = team.filter((m) => pids.includes(m.pid));
+  if (!gone.length) return { ok: false, reason: 'nichts zu entfernen' };
+  if (!keep.length) return { ok: false, reason: 'Das letzte Pokémon im Team kann nicht entfernt werden' };
+  const bytes = keep.map((m) => mem.ewram.slice(PLAYER_PARTY + m.slot * 100, PLAYER_PARTY + m.slot * 100 + 100));
+  mem.ewram.fill(0, PLAYER_PARTY, PLAYER_PARTY + 600);
+  bytes.forEach((b, i) => mem.ewram.set(b, PLAYER_PARTY + i * 100));
+  mem.ewram[PARTY_COUNT] = keep.length;
+  return { ok: true, state, changed: gone };
+}
+
+/** Rohdaten (100 Byte) eines Team-Pokémon, z. B. als Sicherung vor dem Entfernen. */
+export function partyMonBytes(state: Uint8Array, pid: number): Uint8Array | null {
+  const mem = memoryFromState(state);
+  if (!mem) return null;
+  const team = readParty(mem.ewram, partyOffset);
+  const m = team.find((x) => x.pid === pid);
+  return m ? mem.ewram.slice(partyOffset + m.slot * 100, partyOffset + m.slot * 100 + 100) : null;
+}
+
+/** Hängt ein gesichertes Pokémon wieder ans Team an (z. B. nach "Tod zurücknehmen"). */
+export function addToParty(state: Uint8Array, monBytes: Uint8Array): EditResult {
+  const mem = memoryFromState(state);
+  if (!mem) return { ok: false, reason: 'Savestate-Format unbekannt' };
+  if (partyOffset !== PLAYER_PARTY) return { ok: false, reason: 'Team liegt nicht an der bekannten Adresse' };
+  if (isInBattle(mem)) return { ok: false, reason: 'Kampf läuft' };
+  const team = readParty(mem.ewram, PLAYER_PARTY);
+  if (mem.ewram[PARTY_COUNT] !== team.length) return { ok: false, reason: 'Teamgröße passt nicht' };
+  if (team.length >= 6) return { ok: false, reason: 'Team ist voll' };
+  mem.ewram.set(monBytes, PLAYER_PARTY + team.length * 100);
+  mem.ewram[PARTY_COUNT] = team.length + 1;
+  const back = readParty(mem.ewram, PLAYER_PARTY);
+  return back.length === team.length + 1 ? { ok: true, state, changed: [back[team.length]] } : { ok: false, reason: 'Daten ungültig' };
 }

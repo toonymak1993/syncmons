@@ -8,6 +8,8 @@ Web-App für **Pokémon Nuzlocke Soullink Duo** (FeuerRot/BlattGrün): zwei Spie
 - **Split-View:** links dein Spiel, rechts der Live-Bildschirm deines Partners (WebRTC, direkt zwischen euch).
 - **Savegame-Parser (Gen 3):** liest Trainer, Orden, Pokédex, Team (KP, Werte, DVs, Attacken, Wesen, Fundort) und alle PC-Boxen. Läuft der Emulator, wird der Spielstand alle 5 s geprüft – nach jedem Speichern im Spiel ist alles synchron.
 - **Live-Auslesen:** Läuft das Spiel im Emulator der App, liest sie alle 2 s den Arbeitsspeicher (über einen Savestate): K.O. = sofort tot (Partner stirbt mit), die erste wilde Begegnung pro Gebiet wird erkannt und angezeigt, und wird sie nicht gefangen (nächster wilder Kampf oder Speichern), ist das Gebiet automatisch verpasst. Begegnungen zählen erst, wenn man Pokébälle hat (abschaltbar).
+- **Tote automatisch entfernen:** Stirbt ein Pokémon, erscheint bei beiden ein großer Hinweis im Bild, und nach dem Kampf nimmt die App das tote Pokémon und seinen Seelenpartner aus dem jeweiligen Team im Emulator (Savestate bearbeiten). Eine Sicherung bleibt im Browser („Zurück ins Team holen“). Abschaltbar.
+- **Automatische Sicherung:** Der komplette Spielzustand wird alle 30 s, bei jedem Ereignis im Run und beim Verlassen des Tabs gesichert. Nach F5/Absturz: „Weiterspielen“.
 - **Automatische Seelenlinks:** Der Fundort jedes Pokémon ist das Gebiet. Die erste Begegnung pro Gebiet wird mit der des Partners verlinkt; weitere Fänge werden als Zusatzfang markiert.
 - **Regeln & Warnungen:** Tod bei 0 KP (Partner stirbt mit), verpasste Begegnungen sperren das Gebiet für beide, Paare nur gemeinsam im Team, Primärtyp-Klausel, Level-Cap nach Orden, Spitznamen-Pflicht, Shiny-Klausel, Team-Wipe beendet den Run.
 

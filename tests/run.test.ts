@@ -131,3 +131,61 @@ test('Live-Parser: Team und wilder Gegner aus einem Savestate', { skip: !fixture
   assert.equal(live.enemy?.species, 'Schiggy');
   assert.equal(live.wild, true);
 });
+
+test('Live-Parser: findet das Team auch an anderer Adresse', { skip: !fixture || !fs.existsSync(fixture) }, async () => {
+  const { readLive } = await import('../src/shared/live');
+  const sav = fs.readFileSync(fixture!);
+  const dv = new DataView(sav.buffer, sav.byteOffset);
+  const slot = dv.getUint32(0xffc, true) >= dv.getUint32(0xe000 + 0xffc, true) ? 0 : 1;
+  let sec1 = 0;
+  for (let i = 0; i < 14; i++) if (dv.getUint16((slot * 14 + i) * 0x1000 + 0xff4, true) === 1) sec1 = (slot * 14 + i) * 0x1000;
+  const ewram = new Uint8Array(0x40000);
+  ewram.set(sav.subarray(sec1 + 0x38, sec1 + 0x38 + 100), 0x30000);
+  const mem = { ewram, iwram: new Uint8Array(0x8000) };
+  let live = readLive(mem, {});
+  for (let i = 0; i < 10 && !live.team.length; i++) live = readLive(mem, {});
+  assert.equal(live.team[0]?.nickname, 'DANIELITO');
+});
+
+// Baut ein gültiges (verschlüsseltes) Team-Pokémon
+function makePartyMon(pid: number, otId: number, species: number, level: number, hp: number): Uint8Array {
+  const b = new Uint8Array(100);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, pid, true); dv.setUint32(4, otId, true);
+  const order = ['GAEM', 'GAME', 'GEAM', 'GEMA', 'GMAE', 'GMEA', 'AGEM', 'AGME', 'AEGM', 'AEMG', 'AMGE', 'AMEG', 'EGAM', 'EGMA', 'EAGM', 'EAMG', 'EMGA', 'EMAG', 'MGAE', 'MGEA', 'MAGE', 'MAEG', 'MEGA', 'MEAG'][pid % 24];
+  const plain = new DataView(new ArrayBuffer(48));
+  plain.setUint16(order.indexOf('G') * 12, species, true);
+  plain.setUint8(order.indexOf('M') * 12 + 1, 0x65);
+  let sum = 0;
+  for (let i = 0; i < 48; i += 2) sum = (sum + plain.getUint16(i, true)) & 0xffff;
+  dv.setUint16(0x1c, sum, true);
+  for (let i = 0; i < 48; i += 4) dv.setUint32(0x20 + i, (plain.getUint32(i, true) ^ pid ^ otId) >>> 0, true);
+  b[0x54] = level; dv.setUint16(0x56, hp, true); dv.setUint16(0x58, 20, true);
+  return b;
+}
+
+test('Tote aus dem Team entfernen und wieder zurückholen', async () => {
+  const { readLive, removeFromParty, addToParty, memoryFromState, partyMonBytes } = await import('../src/shared/live');
+  const state = new Uint8Array(0x61000);
+  const E = 0x21000;
+  [makePartyMon(1000, 77, 4, 10, 20), makePartyMon(2001, 77, 1, 9, 0), makePartyMon(3002, 77, 7, 8, 15)].forEach((m, i) => state.set(m, E + 0x24284 + i * 100));
+  state[E + 0x24029] = 3;
+  const mem = memoryFromState(state)!;
+  assert.deepEqual(readLive(mem).team.map((m) => m.species), ['Glumanda', 'Bisasam', 'Schiggy']);
+  const backup = partyMonBytes(state, 2001)!;
+  const res = removeFromParty(state, [2001]);
+  assert.ok(res.ok);
+  assert.deepEqual(readLive(memoryFromState(state)!).team.map((m) => m.species), ['Glumanda', 'Schiggy']);
+  assert.equal(state[E + 0x24029], 2);
+  const back = addToParty(state, backup);
+  assert.ok(back.ok);
+  assert.deepEqual(readLive(memoryFromState(state)!).team.map((m) => m.species), ['Glumanda', 'Schiggy', 'Bisasam']);
+  // im Kampf: nichts anfassen
+  state[0x19000 + 0x30f0 + 0x439] = 2;
+  const blocked = removeFromParty(state, [1000]);
+  assert.ok(!blocked.ok && blocked.reason === 'Kampf läuft');
+  state[0x19000 + 0x30f0 + 0x439] = 0;
+  // letztes Pokémon bleibt
+  const all = removeFromParty(state, [1000, 3002, 2001]);
+  assert.ok(!all.ok);
+});
