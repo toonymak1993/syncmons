@@ -61,6 +61,24 @@ window.getState = function () {
 window.loadState = function (bytes) {
   window.EJS_emulator.gameManager.loadState(bytes);
 };
+// Controller (z. B. Xbox): EmulatorJS belegt Tasten und Steuerkreuz selbst.
+// Zusätzlich steuert der linke Stick das Steuerkreuz.
+(function stickToDpad() {
+  const held = { 4: false, 5: false, 6: false, 7: false }; // hoch, runter, links, rechts
+  function loop() {
+    const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+    const gm = window.emuReady && window.EJS_emulator && window.EJS_emulator.gameManager;
+    if (gm && pads.length) {
+      const [x, y] = pads[0].axes;
+      const want = { 4: y < -0.5, 5: y > 0.5, 6: x < -0.5, 7: x > 0.5 };
+      for (const k of [4, 5, 6, 7]) if (want[k] !== held[k]) { held[k] = want[k]; gm.simulateInput(0, k, want[k] ? 1 : 0); }
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+  window.addEventListener('gamepadconnected', (e) => parent.postMessage({ type: 'gamepad', id: e.gamepad.id, connected: true }, '*'));
+  window.addEventListener('gamepaddisconnected', (e) => parent.postMessage({ type: 'gamepad', id: e.gamepad.id, connected: false }, '*'));
+})();
 window.getCanvas = function () {
   return window.EJS_emulator ? window.EJS_emulator.canvas : null;
 };

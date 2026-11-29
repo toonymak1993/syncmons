@@ -189,3 +189,26 @@ test('Tote aus dem Team entfernen und wieder zurückholen', async () => {
   const all = removeFromParty(state, [1000, 3002, 2001]);
   assert.ok(!all.ok);
 });
+
+test('Live: Kampfende ohne Fang -> sofort verpasst', () => {
+  const run = newRun('T');
+  const starter = mon({ nickname: 'STAR', metLocationId: 0x58 });
+  const wild = mon({ species: 'Isso', metLocationId: 0x65 });
+  applyLive(run, 'A', live([starter], { enemy: wild, wild: true, inBattle: true }));
+  assert.ok(run.encounters[0x65].pending?.A);
+  applyLive(run, 'A', live([starter], { enemy: { ...wild, hp: 0 }, wild: true, inBattle: false }));
+  assert.ok(run.encounters[0x65].failed?.A);
+});
+
+const romFixture = process.env.ROM_FIXTURE;
+test('Randomizer: deterministisch und vollständig (echte FeuerRot-ROM)', { skip: !romFixture || !fs.existsSync(romFixture) }, async () => {
+  const { randomizeRom, DEFAULT_RANDOMIZER } = await import('../src/shared/randomizer');
+  const rom = fs.readFileSync(romFixture!);
+  const a = randomizeRom(rom, { ...DEFAULT_RANDOMIZER, seed: 'X' });
+  const b = randomizeRom(rom, { ...DEFAULT_RANDOMIZER, seed: 'X' });
+  assert.deepEqual(a.report.warnings, []);
+  assert.equal(a.report.starters.length, 3);
+  assert.ok(a.report.wildAreas > 100 && a.report.trainers > 700);
+  assert.ok(Buffer.from(a.rom).equals(Buffer.from(b.rom)));
+  assert.ok(Buffer.from(a.rom.subarray(0, 0xc0)).equals(rom.subarray(0, 0xc0)));
+});

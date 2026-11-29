@@ -1,6 +1,7 @@
 // Soullink-Logik (Nuzlocke Soullink Duo). Läuft auf dem Server, wird aber auch im Client für Typen genutzt.
 import type { Mon, SaveSummary } from './save';
 import type { LiveSnapshot } from './live';
+import { DEFAULT_RANDOMIZER, type RandomizerOptions } from './randomizer';
 import { locationName } from './locations';
 
 export type Slot = 'A' | 'B';
@@ -36,6 +37,7 @@ export interface Rules {
   levelCap: boolean;
   needBalls: boolean; // Begegnungen zählen erst, wenn man Pokébälle hat
   autoRemove?: boolean; // tote Pokémon automatisch aus dem Team entfernen (Standard: an)
+  random?: RandomizerOptions & { enabled: boolean };
   nicknames: boolean;
   dupesClause: boolean;
   shinyClause: boolean;
@@ -43,6 +45,7 @@ export interface Rules {
 
 export interface PlayerState {
   name: string;
+  rom?: { hash: string; name: string };
   online: boolean;
   save?: SaveSummary;
   lastSaveAt?: number;
@@ -65,6 +68,7 @@ export interface RunState {
   over?: { at: number; reason: string };
   warnings: Warning[];
   lastWild?: Partial<Record<Slot, number>>;
+  inBattle?: Partial<Record<Slot, boolean>>;
   live?: Partial<Record<Slot, { at: number; team: MonRef[]; battle?: { species: string; dex: number; level: number; hp?: number; maxHp?: number; wild: boolean; shiny: boolean } }>>;
 }
 
@@ -77,8 +81,10 @@ export const CAP_NAMES = ['Rocko', 'Misty', 'Major Bob', 'Erika', 'Koga', 'Sabri
 // Orte, die keine "Route" sind (Geschenke/Tausch) – zählen nicht als Begegnung
 const NOT_A_ROUTE = new Set([0xfd, 0xfe, 0xff]);
 
+export const newSeed = () => Math.random().toString(36).slice(2, 10).toUpperCase();
+
 export function newRun(room: string): RunState {
-  return { room, createdAt: Date.now(), rules: { ...DEFAULT_RULES }, players: {}, encounters: {}, extras: [], log: [], warnings: [] };
+  return { room, createdAt: Date.now(), rules: { ...DEFAULT_RULES, random: { enabled: true, seed: newSeed(), ...DEFAULT_RANDOMIZER } }, players: {}, encounters: {}, extras: [], log: [], warnings: [] };
 }
 
 const other = (s: Slot): Slot => (s === 'A' ? 'B' : 'A');
@@ -194,6 +200,10 @@ export function applyLive(run: RunState, slot: Slot, live: LiveSnapshot) {
       }
     }
   }
+  // Kampf vorbei (Flag wechselt von "im Kampf" auf "nicht im Kampf"): offene Begegnung sofort auflösen
+  const wasInBattle = run.inBattle?.[slot];
+  if (live.inBattle !== undefined) (run.inBattle ??= {})[slot] = live.inBattle;
+  if (wasInBattle && live.inBattle === false) resolvePending(run, slot, new Set(mons.map((m) => m.pid)));
   (run.live ??= {})[slot] = {
     at: Date.now(),
     team: live.team.map((m) => ref(m)),
@@ -318,6 +328,8 @@ export function evaluate(run: RunState) {
       }
     for (const [t, list] of owners) if (list.length > 1) w.push({ level: 'fehler', text: `Primärtyp ${t} ist doppelt: ${list.join(', ')}.` });
   }
+  const ra = run.players.A?.rom, rb = run.players.B?.rom;
+  if (ra && rb && ra.hash !== rb.hash) w.unshift({ level: 'fehler', text: `Ihr nutzt unterschiedliche ROMs (${playerName(run, 'A')}: ${ra.name}, ${playerName(run, 'B')}: ${rb.name}). Für den Randomizer müsst ihr beide exakt dieselbe Original-ROM haben.` });
   if (run.over) w.unshift({ level: 'fehler', text: `Run vorbei: ${run.over.reason}` });
   run.warnings = w;
 }

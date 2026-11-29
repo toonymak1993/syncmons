@@ -7,6 +7,7 @@ export type ClientMsg =
   | { t: 'save'; save: SaveSummary }
   | { t: 'live'; live: LiveSnapshot }
   | { t: 'frame'; data: string }
+  | { t: 'rom'; hash: string; name: string }
   | { t: 'action'; action: Action }
   | { t: 'signal'; to: Slot; data: unknown };
 

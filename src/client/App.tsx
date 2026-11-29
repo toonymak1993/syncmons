@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Connection, PeerLink } from './net';
 import { getFile, putFile, delFile, listKeys } from './storage';
 import { parseSave, type Mon, type SaveSummary } from '../shared/save';
+import { randomizeRom, romFingerprint, type RandomizerOptions } from '../shared/randomizer';
 import { addToParty, memoryFromState, partyMonBytes, readLive, removeFromParty, type LiveSnapshot } from '../shared/live';
-import { CAP_NAMES, LEVEL_CAPS, currentTeam, playerName, type Action, type Encounter, type MonRef, type RunState, type Slot } from '../shared/run';
+import { CAP_NAMES, LEVEL_CAPS, currentTeam, newSeed, playerName, type Action, type Encounter, type MonRef, type RunState, type Slot } from '../shared/run';
 import type { ServerMsg } from '../shared/protocol';
 
 const other = (s: Slot): Slot => (s === 'A' ? 'B' : 'A');
@@ -146,7 +147,7 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
           <h3>Dein Bildschirm <BattleBadge run={run} slot={you} /></h3>
           <DeathOverlay run={run} />
           <EmulatorPane onSave={sendSave} onLive={sendLive} onStream={onStream} knownPids={currentTeam(run, you).map((m) => m.pid)}
-            eventCount={run.log.length}
+            eventCount={run.log.length} random={run.rules.random} onRom={(hash, name) => conn.current?.send({ t: 'rom', hash, name })}
             deadPids={Object.values(run.encounters).filter((e) => e.dead && e[you]).map((e) => e[you]!.pid)}
             autoRemove={run.rules.autoRemove !== false} act={act} restoreRef={restoreRef} onGravesChanged={refreshGraves} />
         </section>
@@ -181,11 +182,13 @@ function hash(b: Uint8Array) {
 
 interface EmuProps {
   eventCount: number;
+  random?: RandomizerOptions & { enabled: boolean };
+  onRom: (hash: string, name: string) => void;
   onSave: (s: SaveSummary) => void; onLive: (l: LiveSnapshot) => void; onStream: (s: MediaStream) => void; knownPids: number[];
   deadPids: number[]; autoRemove: boolean; act: (a: Action) => void;
   restoreRef: React.RefObject<((pid: number) => Promise<string>) | null>; onGravesChanged: () => void;
 }
-function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPids, autoRemove, act, restoreRef, onGravesChanged }: EmuProps) {
+function EmulatorPane({ eventCount, random, onRom, onSave, onLive, onStream, knownPids, deadPids, autoRemove, act, restoreRef, onGravesChanged }: EmuProps) {
   // Aktuelle Props für die Intervall-Callbacks
   const props = useRef({ deadPids, autoRemove, act, onGravesChanged });
   props.current = { deadPids, autoRemove, act, onGravesChanged };
@@ -203,6 +206,8 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
+  const [pad, setPad] = useState('');
+  const [randInfo, setRandInfo] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
   const lastHash = useRef(0);
 
@@ -217,7 +222,9 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
   // Automatische Sicherung des kompletten Spielzustands (Savestate): alle 30 s, bei jedem Ereignis im Run
   // und wenn der Tab in den Hintergrund geht. Nach F5 geht es genau dort weiter.
   const romName = useRef('');
-  romName.current = rom?.name ?? '';
+  // Name des tatsächlich gespielten Spiels (mit Seed, falls randomisiert) – daran hängen Sicherungen
+  const playName = rom ? (random?.enabled ? `${rom.name}#${random.seed}` : rom.name) : '';
+  romName.current = playName;
   const snapshot = () => {
     const w = frame.current?.contentWindow as (Window & { getState?: () => Uint8Array | null }) | null;
     const st = w?.getState?.();
@@ -337,6 +344,7 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
+      if (e.data?.type === 'gamepad') { setPad(e.data.connected ? String(e.data.id).replace(/\(.*\)/, '').trim() || 'Controller' : ''); return; }
       if (e.data?.type !== 'emu-started') return;
       setStatus('Spiel läuft. Speichere im Spiel, damit dein Team synchronisiert wird.');
       const w = frame.current?.contentWindow as (Window & { getCanvas?: () => HTMLCanvasElement | null; loadState?: (b: Uint8Array) => void }) | null;
@@ -368,11 +376,22 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
   const resumeRef = useRef(false);
   const start = () => {
     if (!rom) return;
-    resumeRef.current = useResume && !!resume && resume.rom === rom.name;
+    resumeRef.current = useResume && !!resume && resume.rom === playName;
+    romFingerprint(rom.data).then((h) => onRom(h, rom.name));
+    let data = rom.data;
+    if (random?.enabled) {
+      try {
+        const res = randomizeRom(rom.data, random);
+        data = res.rom.buffer as ArrayBuffer;
+        setRandInfo(`🎲 Randomizer aktiv (Seed ${random.seed}): ${res.report.wildAreas} Gebiete, ${res.report.trainers} Trainer${res.report.starters.length ? ', Starter gewürfelt' : ''}${res.report.warnings.length ? ' · ' + res.report.warnings.join(' ') : ''}`);
+      } catch (e) {
+        setRandInfo(`⚠️ Randomizer fehlgeschlagen: ${(e as Error).message} – Spiel startet original.`);
+      }
+    }
     setRunning(true);
     setStatus('Emulator lädt …');
     const f = frame.current!;
-    const boot = () => (f.contentWindow as Window & { startGame: (r: ArrayBuffer, s?: ArrayBuffer, n?: string) => void }).startGame(rom.data, sav?.data, rom.name);
+    const boot = () => (f.contentWindow as Window & { startGame: (r: ArrayBuffer, s?: ArrayBuffer, n?: string) => void }).startGame(data, sav?.data, playName);
     if (f.contentDocument?.readyState === 'complete' && (f.contentWindow as never as { startGame?: unknown }).startGame) boot();
     else f.onload = boot;
   };
@@ -394,10 +413,11 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
           <label className="file">ROM (.gba){rom ? <b>✓ {rom.name}</b> : <span className="muted">nicht gewählt</span>}<input type="file" accept=".gba,.zip,.7z" onChange={(e) => pick(e, 'rom')} /></label>
           <label className="file">Spielstand (.sav, optional){sav ? <b>✓ {sav.name}</b> : <span className="muted">neues Spiel</span>}<input type="file" accept=".sav,.srm" onChange={(e) => pick(e, 'sav')} /></label>
           <div className="row">
-            <button disabled={!rom} onClick={start}>▶ {resume && useResume && rom?.name === resume.rom ? 'Weiterspielen' : 'Spiel starten'}</button>
+            <button disabled={!rom} onClick={start}>▶ {resume && useResume && playName === resume.rom ? 'Weiterspielen' : 'Spiel starten'}</button>
             {sav && <button className="secondary" onClick={() => { delFile('sav'); setSav(null); }}>Spielstand vergessen</button>}
           </div>
-          {resume && rom?.name === resume.rom && (
+          {random?.enabled && <p className="small">🎲 Randomizer an (Seed {random.seed}): wilde Pokémon, Starter und Trainer werden beim Start gewürfelt – bei euch beiden gleich.</p>}
+          {resume && playName === resume.rom && (
             <label className="row small"><input type="checkbox" checked={useResume} onChange={(e) => setUseResume(e.target.checked)} />
               Automatische Sicherung von {new Date(resume.at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })} fortsetzen</label>
           )}
@@ -405,7 +425,7 @@ function EmulatorPane({ eventCount, onSave, onLive, onStream, knownPids, deadPid
         </div>
       )}
       <div className="status">
-        <span className="muted small">{status}{running && liveStatus ? <><br />{liveStatus}</> : null}{running && lastAuto ? <><br />Automatisch gesichert: {new Date(lastAuto).toLocaleTimeString('de-DE')}</> : null}</span>
+        <span className="muted small">{status}{running && liveStatus ? <><br />{liveStatus}</> : null}{running && lastAuto ? <><br />Automatisch gesichert: {new Date(lastAuto).toLocaleTimeString('de-DE')}</> : null}{running && pad ? <><br />🎮 {pad} verbunden</> : null}{running && randInfo ? <><br />{randInfo}</> : null}</span>
         {running && <button className="secondary small" onClick={download}>Spielstand herunterladen</button>}
         {running && <label className="secondary small filebtn">Spielstand prüfen<input type="file" accept=".sav" onChange={(e) => pick(e, 'sav')} /></label>}
       </div>
@@ -564,8 +584,8 @@ function MonCard({ m }: { m: Mon }) {
 
 function RulesPanel({ run, act }: { run: RunState; act: (a: Action) => void }) {
   const r = run.rules;
-  const toggle = (k: keyof typeof r, label: string, desc: string) => (
-    <label className="rule"><input type="checkbox" checked={r[k]} onChange={(e) => act({ type: 'rules', rules: { [k]: e.target.checked } })} /><span><b>{label}</b><br /><span className="small muted">{desc}</span></span></label>
+  const toggle = (k: Exclude<keyof typeof r, 'random'>, label: string, desc: string) => (
+    <label className="rule"><input type="checkbox" checked={r[k] !== false} onChange={(e) => act({ type: 'rules', rules: { [k]: e.target.checked } })} /><span><b>{label}</b><br /><span className="small muted">{desc}</span></span></label>
   );
   return (
     <div className="rules">
@@ -577,6 +597,7 @@ function RulesPanel({ run, act }: { run: RunState; act: (a: Action) => void }) {
         <li>Verlinkte Paare kommen nur <b>gemeinsam</b> ins Team oder in die Box.</li>
         <li>Ein Team-Wipe bei einem Spieler beendet den Run für beide.</li>
       </ol>
+      <RandomizerPanel run={run} act={act} />
       <h3>Optionale Regeln</h3>
       {toggle('primaryTypeClause', 'Primärtyp-Klausel', 'Kein Primärtyp darf in beiden Teams zusammen doppelt vorkommen.')}
       {toggle('levelCap', 'Level-Cap', 'Kein Pokémon über dem höchsten Level des nächsten Arenaleiters.')}
@@ -633,4 +654,21 @@ function DeathOverlay({ run }: { run: RunState }) {
   useEffect(() => () => clearTimeout(timer.current), []);
   if (!msg) return null;
   return <div className="death" onClick={() => setMsg(null)}><b>{msg.title}</b><span>{msg.text}</span></div>;
+}
+
+function RandomizerPanel({ run, act }: { run: RunState; act: (a: Action) => void }) {
+  const cfg = run.rules.random ?? { enabled: false, seed: newSeed(), wild: true, starters: true, trainers: true, noLegendaries: true, similarStrength: true };
+  const set = (patch: Partial<typeof cfg>) => act({ type: 'rules', rules: { random: { ...cfg, ...patch } } });
+  const box = (k: 'wild' | 'starters' | 'trainers' | 'noLegendaries' | 'similarStrength', label: string) => (
+    <label className="row small"><input type="checkbox" disabled={!cfg.enabled} checked={cfg[k]} onChange={(e) => set({ [k]: e.target.checked })} />{label}</label>
+  );
+  return (
+    <>
+      <h3>🎲 Randomizer</h3>
+      <label className="rule"><input type="checkbox" checked={cfg.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+        <span><b>Spiel beim Start randomisieren</b><br /><span className="small muted">Läuft in eurem Browser. Gleicher Seed + gleiche Original-ROM = bei euch beiden exakt dasselbe Spiel. Nur vor dem Start ändern – danach müssen beide neu starten.</span></span></label>
+      <div className="row">{box('wild', 'Wilde Pokémon')}{box('starters', 'Starter')}{box('trainers', 'Trainer-Teams')}{box('noLegendaries', 'Keine Legendären')}{box('similarStrength', 'Ähnliche Stärke')}</div>
+      <div className="row small"><span>Seed: <b>{cfg.seed}</b></span><button className="small secondary" disabled={!cfg.enabled} onClick={() => confirm('Neuen Seed würfeln? Das ergibt ein ganz anderes Spiel – nur vor dem Start machen.') && set({ seed: newSeed() })}>Neu würfeln</button></div>
+    </>
+  );
 }
