@@ -28,17 +28,18 @@ export class PeerLink {
   private makingOffer = false;
   private ignoreOffer = false;
   private local?: MediaStream;
-  constructor(private mySlot: Slot, private sendSignal: (data: unknown) => void, private onRemote: (s: MediaStream | null) => void) {
+  constructor(private mySlot: Slot, private sendSignal: (data: unknown) => void, private onRemote: (s: MediaStream | null) => void, private iceServers?: RTCIceServer[]) {
     this.reset();
   }
   get polite() { return this.mySlot === 'B'; }
   reset() {
     this.pc?.close();
     this.onRemote(null);
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers ?? [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] });
     this.pc = pc;
     pc.ontrack = (e) => this.onRemote(e.streams[0] ?? new MediaStream([e.track]));
     pc.onicecandidate = (e) => e.candidate && this.sendSignal({ candidate: e.candidate });
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') pc.restartIce(); };
     pc.onnegotiationneeded = async () => {
       try {
         this.makingOffer = true;

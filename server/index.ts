@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
-import { applyAction, applySave, newRun, type RunState, type Slot } from '../src/shared/run';
+import { applyAction, applyLive, applySave, newRun, type RunState, type Slot } from '../src/shared/run';
 import type { ClientMsg, ServerMsg } from '../src/shared/protocol';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -50,10 +50,34 @@ function broadcast(room: Room) {
   dirty.add(room.run.room);
 }
 
+// STUN/TURN für den Live-Bildschirm. TURN ist optional (siehe README):
+//  - TURN_URLS (kommagetrennt), TURN_USERNAME, TURN_CREDENTIAL  oder
+//  - CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN (kurzlebige Zugangsdaten)
+const STUN: RTCIceServerLike = { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] };
+interface RTCIceServerLike { urls: string | string[]; username?: string; credential?: string }
+let cfCache: { at: number; ice: RTCIceServerLike[] } | null = null;
+async function iceServers(): Promise<RTCIceServerLike[]> {
+  const env = process.env;
+  if (env.TURN_URLS) return [STUN, { urls: env.TURN_URLS.split(',').map((u) => u.trim()), username: env.TURN_USERNAME, credential: env.TURN_CREDENTIAL }];
+  if (env.CLOUDFLARE_TURN_KEY_ID && env.CLOUDFLARE_TURN_API_TOKEN) {
+    if (cfCache && Date.now() - cfCache.at < 6 * 3600_000) return cfCache.ice;
+    try {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${env.CLOUDFLARE_TURN_KEY_ID}/credentials/generate`, {
+        method: 'POST', headers: { Authorization: `Bearer ${env.CLOUDFLARE_TURN_API_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 86400 }),
+      });
+      const j = (await r.json()) as { iceServers: RTCIceServerLike | RTCIceServerLike[] };
+      cfCache = { at: Date.now(), ice: [STUN, ...([] as RTCIceServerLike[]).concat(j.iceServers)] };
+      return cfCache.ice;
+    } catch (e) { console.warn('Cloudflare TURN nicht erreichbar', e); }
+  }
+  return [STUN];
+}
+
 const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.data': 'application/octet-stream' };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://x');
   if (url.pathname === '/health') return res.end('ok');
+  if (url.pathname === '/ice') { iceServers().then((ice) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ iceServers: ice })); }); return; }
   let file = path.join(DIST, decodeURIComponent(url.pathname));
   if (!file.startsWith(DIST)) { res.statusCode = 403; return res.end(); }
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -95,6 +119,8 @@ wss.on('connection', (ws) => {
     const room = c.room ? rooms.get(c.room) : undefined;
     if (!room || !c.slot) return;
     if (m.t === 'save') { applySave(room.run, c.slot, m.save); broadcast(room); }
+    else if (m.t === 'live') { applyLive(room.run, c.slot, m.live); broadcast(room); }
+    else if (m.t === 'frame') { if (typeof m.data === 'string' && m.data.length < 200_000) for (const o of room.clients) if (o !== c && o.slot) send(o, { t: 'frame', data: m.data }); }
     else if (m.t === 'action') { applyAction(room.run, c.slot, m.action); broadcast(room); }
     else if (m.t === 'signal') { for (const o of room.clients) if (o !== c && o.slot === m.to) send(o, { t: 'signal', from: c.slot, data: m.data }); }
   });

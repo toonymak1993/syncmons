@@ -53,6 +53,11 @@ window.getSram = function () {
   if (!window.emuReady) return null;
   try { return window.EJS_emulator.gameManager.getSaveFile(true); } catch (e) { return null; }
 };
+// Savestate = kompletter Arbeitsspeicher (für Live-Erkennung von Kämpfen und Toden)
+window.getState = function () {
+  if (!window.emuReady) return null;
+  try { return window.EJS_emulator.gameManager.getState(); } catch (e) { return null; }
+};
 window.getCanvas = function () {
   return window.EJS_emulator ? window.EJS_emulator.canvas : null;
 };

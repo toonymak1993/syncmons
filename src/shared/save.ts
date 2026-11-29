@@ -57,6 +57,7 @@ export interface SaveSummary {
   badges: boolean[];
   dexOwned: number;
   dexSeen: number;
+  balls: number; // Pokébälle in der Tasche (FRLG)
   team: Mon[];
   boxes: Mon[];
   saveCounter: number;
@@ -81,7 +82,7 @@ export function decodeText(b: Uint8Array): string {
 // Reihenfolge der 4 Unterstrukturen (G=Wachstum, A=Attacken, E=EVs, M=Sonstiges) nach PID % 24
 const ORDERS = 'GAEM GAME GEAM GEMA GMAE GMEA AGEM AGME AEGM AEMG AMGE AMEG EGAM EGMA EAGM EAMG EMGA EMAG MGAE MGEA MAGE MAEG MEGA MEAG'.split(' ');
 
-function parseMon(buf: Uint8Array, off: number, party: boolean, where: Mon['where'], slot: number, box?: number): Mon | null {
+export function parseMon(buf: Uint8Array, off: number, party: boolean, where: Mon['where'], slot: number, box?: number): Mon | null {
   const dv = new DataView(buf.buffer, buf.byteOffset + off, party ? 100 : 80);
   const pid = dv.getUint32(0, true);
   const otId = dv.getUint32(4, true);
@@ -208,6 +209,10 @@ export function parseSave(input: ArrayBuffer | Uint8Array): SaveSummary {
   }
   const money = (sb1v.getUint32(frlg ? 0x290 : 0x490, true) ^ (frlg ? securityKey : 0)) >>> 0;
 
+  // Ball-Tasche (FRLG: 13 Plätze ab 0x430, Anzahl mit Sicherheitsschlüssel verschlüsselt)
+  let balls = 0;
+  if (frlg) for (let i = 0; i < 13; i++) if (sb1v.getUint16(0x430 + i * 4, true)) balls += sb1v.getUint16(0x432 + i * 4, true) ^ (securityKey & 0xffff);
+
   // Orden: Flags 0x820–0x827 (FRLG: Flag-Array ab 0xEE0, RSE: ab 0x1270, Orden 0x807)
   const flagBase = frlg ? 0xee0 : 0x1270;
   const badgeFlag = frlg ? 0x820 : 0x807;
@@ -226,5 +231,5 @@ export function parseSave(input: ArrayBuffer | Uint8Array): SaveSummary {
       if (mon) boxes.push(mon);
     }
 
-  return { game, trainer, playTime, money, badges, dexOwned: countBits(0x28), dexSeen: countBits(0x5c), team, boxes, saveCounter: bestCounter };
+  return { game, trainer, playTime, money, badges, dexOwned: countBits(0x28), dexSeen: countBits(0x5c), balls, team, boxes, saveCounter: bestCounter };
 }
