@@ -3,7 +3,8 @@ import { Connection, PeerLink } from './net';
 import { getFile, putFile, delFile, listKeys } from './storage';
 import { parseSave, type Mon, type SaveSummary } from '../shared/save';
 import { randomizeRom, romFingerprint, type RandomizerOptions } from '../shared/randomizer';
-import { addToParty, memoryFromState, partyMonBytes, readLive, removeFromParty, type LiveSnapshot } from '../shared/live';
+import { addToParty, memoryFromState, partyMonBytes, readLive, readPos, removeFromParty, type LiveSnapshot, type PlayerPos } from '../shared/live';
+import { locationName } from '../shared/locations';
 import { CAP_NAMES, LEVEL_CAPS, currentTeam, newSeed, playerName, type Action, type Encounter, type MonRef, type RunState, type Slot } from '../shared/run';
 import type { ServerMsg } from '../shared/protocol';
 
@@ -61,6 +62,8 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
   const peer = useRef<PeerLink>(null);
   const localStream = useRef<MediaStream>(null);
   const [frameUrl, setFrameUrl] = useState<{ url: string; at: number } | null>(null);
+  const [myPos, setMyPos] = useState<PlayerPos | null>(null);
+  const [partnerPos, setPartnerPos] = useState<{ pos: PlayerPos | null; at: number } | null>(null);
   const ice = useRef<RTCIceServer[] | undefined>(undefined);
   const restoreRef = useRef<((pid: number) => Promise<string>) | null>(null);
   const [graves, setGraves] = useState<number[]>([]);
@@ -81,6 +84,7 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
       else if (m.t === 'peer') { if (m.joined) peer.current?.reset(); else setRemote(null); }
       else if (m.t === 'error') setError(m.text);
       else if (m.t === 'frame') setFrameUrl({ url: m.data, at: Date.now() });
+      else if (m.t === 'pos') setPartnerPos({ pos: m.pos, at: Date.now() });
     };
     let cached: RunState | undefined;
     try { cached = JSON.parse(localStorage.getItem(`sl-run-${room}`) || 'null') ?? undefined; } catch { /* egal */ }
@@ -144,17 +148,19 @@ function Room({ room, name, onLeave }: { room: string; name: string; onLeave: ()
 
       <div className="split">
         <section className="screen">
-          <h3>Dein Bildschirm <BattleBadge run={run} slot={you} /></h3>
+          <h3>Dein Bildschirm <BattleBadge run={run} slot={you} /> <WhereBadge me={myPos} other={partnerPos?.pos ?? null} name={playerName(run, partner)} /></h3>
           <DeathOverlay run={run} />
-          <EmulatorPane onSave={sendSave} onLive={sendLive} onStream={onStream} knownPids={currentTeam(run, you).map((m) => m.pid)}
+          <EmulatorPane overlay={<GhostLayer viewer={myPos} ghost={partnerPos?.pos ?? null} name={playerName(run, partner)} color="b" />}
+            onPos={(p) => { setMyPos(p); conn.current?.send({ t: 'pos', pos: p }); }}
+            onSave={sendSave} onLive={sendLive} onStream={onStream} knownPids={currentTeam(run, you).map((m) => m.pid)}
             eventCount={run.log.length} random={run.rules.random} onRom={(hash, name) => conn.current?.send({ t: 'rom', hash, name })}
             deadPids={Object.values(run.encounters).filter((e) => e.dead && e[you]).map((e) => e[you]!.pid)}
             autoRemove={run.rules.autoRemove !== false} act={act} restoreRef={restoreRef} onGravesChanged={refreshGraves} />
         </section>
         <section className="screen">
-          <h3>Bildschirm von {playerName(run, partner)} <BattleBadge run={run} slot={partner} /></h3>
+          <h3>Bildschirm von {playerName(run, partner)} <BattleBadge run={run} slot={partner} />{partnerPos?.pos && <span className="tag">📍 {locationName(partnerPos.pos.mapsec)}</span>}</h3>
           <DeathOverlay run={run} />
-          <PartnerScreen stream={remote} frame={frameUrl} online={!!run.players[partner]?.online} />
+          <PartnerScreen overlay={<GhostLayer viewer={partnerPos?.pos ?? null} ghost={myPos} name={playerName(run, you)} color="a" />} stream={remote} frame={frameUrl} online={!!run.players[partner]?.online} />
         </section>
       </div>
 
@@ -181,6 +187,8 @@ function hash(b: Uint8Array) {
 }
 
 interface EmuProps {
+  overlay: React.ReactNode;
+  onPos: (p: PlayerPos | null) => void;
   eventCount: number;
   random?: RandomizerOptions & { enabled: boolean };
   onRom: (hash: string, name: string) => void;
@@ -188,7 +196,7 @@ interface EmuProps {
   deadPids: number[]; autoRemove: boolean; act: (a: Action) => void;
   restoreRef: React.RefObject<((pid: number) => Promise<string>) | null>; onGravesChanged: () => void;
 }
-function EmulatorPane({ eventCount, random, onRom, onSave, onLive, onStream, knownPids, deadPids, autoRemove, act, restoreRef, onGravesChanged }: EmuProps) {
+function EmulatorPane({ overlay, onPos, eventCount, random, onRom, onSave, onLive, onStream, knownPids, deadPids, autoRemove, act, restoreRef, onGravesChanged }: EmuProps) {
   // Aktuelle Props für die Intervall-Callbacks
   const props = useRef({ deadPids, autoRemove, act, onGravesChanged });
   props.current = { deadPids, autoRemove, act, onGravesChanged };
@@ -322,6 +330,23 @@ function EmulatorPane({ eventCount, random, onRom, onSave, onLive, onStream, kno
     return () => clearInterval(id);
   }, [running]);
 
+  // Position 4x pro Sekunde (für den Geist beim Partner); nur Änderungen senden
+  const onPosRef = useRef(onPos);
+  onPosRef.current = onPos;
+  useEffect(() => {
+    if (!running) return;
+    let last = '';
+    const id = setInterval(() => {
+      const w = frame.current?.contentWindow as (Window & { getState?: () => Uint8Array | null }) | null;
+      const st = w?.getState?.();
+      const mem = st && memoryFromState(st);
+      const pos = mem ? readPos(mem) : null;
+      const sig = JSON.stringify(pos);
+      if (sig !== last) { last = sig; onPosRef.current(pos); }
+    }, 250);
+    return () => clearInterval(id);
+  }, [running]);
+
   // Gesichertes Pokémon zurück ins Team holen
   useEffect(() => {
     restoreRef.current = async (pid: number) => {
@@ -407,7 +432,10 @@ function EmulatorPane({ eventCount, random, onRom, onSave, onLive, onStream, kno
 
   return (
     <div className="emu">
-      <iframe ref={frame} src="/emu.html" title="Emulator" className={running ? '' : 'hidden'} allow="gamepad; fullscreen" />
+      <div className={running ? 'screenbox' : 'screenbox hidden'}>
+        <iframe ref={frame} src="/emu.html" title="Emulator" allow="gamepad; fullscreen" />
+        {running && overlay}
+      </div>
       {!running && (
         <div className="setup">
           <label className="file">ROM (.gba){rom ? <b>✓ {rom.name}</b> : <span className="muted">nicht gewählt</span>}<input type="file" accept=".gba,.zip,.7z" onChange={(e) => pick(e, 'rom')} /></label>
@@ -433,7 +461,7 @@ function EmulatorPane({ eventCount, random, onRom, onSave, onLive, onStream, kno
   );
 }
 
-function PartnerScreen({ stream, frame, online }: { stream: MediaStream | null; frame: { url: string; at: number } | null; online: boolean }) {
+function PartnerScreen({ overlay, stream, frame, online }: { overlay: React.ReactNode; stream: MediaStream | null; frame: { url: string; at: number } | null; online: boolean }) {
   const v = useRef<HTMLVideoElement>(null);
   const [, tick] = useState(0);
   useEffect(() => { if (v.current) v.current.srcObject = stream; }, [stream]);
@@ -441,9 +469,12 @@ function PartnerScreen({ stream, frame, online }: { stream: MediaStream | null; 
   const relay = frame && Date.now() - frame.at < 3000;
   return (
     <div className="emu">
-      {relay ? <img className="relay" src={frame.url} alt="Bildschirm des Partners" title="Über den Server übertragen (direkte Verbindung nicht möglich)" />
-        : stream ? <video ref={v} autoPlay playsInline muted />
-        : <div className="placeholder">{online ? 'Partner ist da, Spiel läuft noch nicht.' : 'Partner ist nicht verbunden.'}</div>}
+      {relay || stream ? (
+        <div className="screenbox">
+          {relay ? <img className="relay" src={frame.url} alt="Bildschirm des Partners" title="Über den Server übertragen (direkte Verbindung nicht möglich)" /> : <video ref={v} autoPlay playsInline muted />}
+          {overlay}
+        </div>
+      ) : <div className="placeholder">{online ? 'Partner ist da, Spiel läuft noch nicht.' : 'Partner ist nicht verbunden.'}</div>}
     </div>
   );
 }
@@ -671,4 +702,31 @@ function RandomizerPanel({ run, act }: { run: RunState; act: (a: Action) => void
       <div className="row small"><span>Seed: <b>{cfg.seed}</b></span><button className="small secondary" disabled={!cfg.enabled} onClick={() => confirm('Neuen Seed würfeln? Das ergibt ein ganz anderes Spiel – nur vor dem Start machen.') && set({ seed: newSeed() })}>Neu würfeln</button></div>
     </>
   );
+}
+
+// Geist des anderen Spielers im Spielbild. Die Kamera folgt im Spiel immer dem Spieler:
+// Dessen Figur (16x32) steht auf dem GBA-Bildschirm (240x160) bei x=112, y=64.
+function GhostLayer({ viewer, ghost, name, color }: { viewer: PlayerPos | null; ghost: PlayerPos | null; name: string; color: 'a' | 'b' }) {
+  if (!viewer || !ghost || viewer.inBattle || ghost.inBattle) return null;
+  if (viewer.group !== ghost.group || viewer.num !== ghost.num) return null;
+  const x = 112 + (ghost.x - viewer.x) * 16, y = 64 + (ghost.y - viewer.y) * 16;
+  if (x < -16 || x > 240 || y < -32 || y > 160) return null;
+  const flip = ghost.facing === 4 ? 'scaleX(-1)' : undefined;
+  return (
+    <div className={`ghost ghost-${color}`} style={{ left: `${(x / 240) * 100}%`, top: `${(y / 160) * 100}%`, width: `${(16 / 240) * 100}%`, height: `${(32 / 160) * 100}%` }}>
+      <span className="ghost-name">{name}</span>
+      <svg viewBox="0 0 16 32" style={{ transform: flip }} aria-hidden="true">
+        {/* Trainer-Silhouette: Mütze, Kopf, Körper, Beine */}
+        <path d="M4 9h8v-2h-1v-1h-6v1h-1z M3 10h10v2h-1v4h-8v-4h-1z M4 16h8v1h1v6h-1v3h-3v-3h-2v3h-3v-3h-1v-6h1z" />
+        {ghost.facing === 1 && <path d="M6 13h1v1h-1z M9 13h1v1h-1z" className="eyes" />}
+        {ghost.facing === 3 || ghost.facing === 4 ? <path d="M5 13h1v1h-1z" className="eyes" /> : null}
+      </svg>
+    </div>
+  );
+}
+
+function WhereBadge({ me, other, name }: { me: PlayerPos | null; other: PlayerPos | null; name: string }) {
+  if (!other) return null;
+  const same = me && me.group === other.group && me.num === other.num;
+  return <span className="tag">{same ? `👻 ${name} ist hier` : `📍 ${name}: ${locationName(other.mapsec)}`}</span>;
 }
