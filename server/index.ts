@@ -121,6 +121,7 @@ wss.on('connection', (ws) => {
     if (m.t === 'save') { applySave(room.run, c.slot, m.save); broadcast(room); }
     else if (m.t === 'rom') { const p = room.run.players[c.slot]; if (p && typeof m.hash === 'string') { p.rom = { hash: m.hash.slice(0, 64), name: String(m.name).slice(0, 120) }; evaluate(room.run); broadcast(room); } }
     else if (m.t === 'live') { applyLive(room.run, c.slot, m.live); broadcast(room); }
+    else if (m.t === 'pos') { for (const o of room.clients) if (o !== c && o.slot) send(o, { t: 'pos', pos: m.pos }); }
     else if (m.t === 'frame') { if (typeof m.data === 'string' && m.data.length < 200_000) for (const o of room.clients) if (o !== c && o.slot) send(o, { t: 'frame', data: m.data }); }
     else if (m.t === 'action') { applyAction(room.run, c.slot, m.action); broadcast(room); }
     else if (m.t === 'signal') { for (const o of room.clients) if (o !== c && o.slot === m.to) send(o, { t: 'signal', from: c.slot, data: m.data }); }

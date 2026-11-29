@@ -208,3 +208,45 @@ export function addToParty(state: Uint8Array, monBytes: Uint8Array): EditResult 
   const back = readParty(mem.ewram, PLAYER_PARTY);
   return back.length === team.length + 1 ? { ok: true, state, changed: [back[team.length]] } : { ok: false, reason: 'Daten ungültig' };
 }
+
+// --- Position des Spielers (für den Geist des Partners) ---
+const OBJECT_EVENTS = 0x36e38; // gObjectEvents (EWRAM-Offset), je 0x24 Byte
+const PLAYER_AVATAR = 0x37078; // gPlayerAvatar, objectEventId bei +5
+const MAP_HEADER = 0x36dfc; // gMapHeader, regionMapSectionId bei +0x14
+
+export interface PlayerPos {
+  group: number;
+  num: number;
+  x: number; // Kartenkoordinaten (Felder)
+  y: number;
+  facing: number; // 1 runter, 2 hoch, 3 links, 4 rechts
+  mapsec: number;
+  inBattle: boolean;
+}
+
+// gMain.callback2 im Overworld (CB2_Overworld, FR 1.1). Titelbild, Kampf und Vollbild-Menüs haben andere Werte.
+const OVERWORLD_CB2 = 0x080565c9;
+const MAIN_CB2 = 0x30f4;
+// Der Rückblick „Previously on your quest…“ läuft mit demselben Callback. Gemessen (FR 1.1):
+// gQuestLogState (0x31748) ist dort 2/3, und kurz vor dem Ende ist nur noch 0x2184c = 0x80 gesetzt.
+const QUEST_LOG_STATE = 0x31748;
+const QUEST_LOG_FLAG = 0x2184c;
+
+export function readPos(mem: Memory): PlayerPos | null {
+  const { ewram, iwram } = mem;
+  const cb2 = new DataView(iwram.buffer, iwram.byteOffset, iwram.byteLength).getUint32(MAIN_CB2, true);
+  const sb1 = ptr(iwram, SB1_PTR);
+  if (sb1 === null) return null;
+  const id = ewram[PLAYER_AVATAR + 5];
+  if (id > 15) return null;
+  const e = new DataView(ewram.buffer, ewram.byteOffset, ewram.byteLength);
+  const obj = OBJECT_EVENTS + id * 0x24;
+  const x = e.getInt16(obj + 0x10, true) - 7, y = e.getInt16(obj + 0x12, true) - 7;
+  // Plausibilität: Koordinaten im SaveBlock1 liegen höchstens ein Feld daneben
+  const sx = e.getInt16(sb1, true), sy = e.getInt16(sb1 + 2, true);
+  if (Math.abs(sx - x) > 1 || Math.abs(sy - y) > 1) return null;
+  const pos = { group: e.getInt8(sb1 + 4), num: e.getInt8(sb1 + 5), x, y, facing: ewram[obj + 0x18] & 0xf, mapsec: ewram[MAP_HEADER + 0x14], inBattle: isInBattle(mem) };
+  const ql = ewram[QUEST_LOG_STATE];
+  if (ql === 2 || ql === 3 || ewram[QUEST_LOG_FLAG] === 0x80) return null;
+  return cb2 === OVERWORLD_CB2 ? pos : null;
+}
